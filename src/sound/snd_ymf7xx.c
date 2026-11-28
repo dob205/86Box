@@ -87,15 +87,19 @@ enum {
 };
 
 static const ymf_board_t ymf_boards[] = {
-    [BOARD_YMF724]  = { YMF724,  0x00, 0x1073, YMF724,  0 },
+    /* The original Yamaha YDSXG.VXD (WaveForce CD, 1998) only accepts the
+       YMF724 at revisions 01h-04h and fails the PCI Audio CODEC with Code 10
+       otherwise; it also accepts the YMF740 at 00h/03h and the 740C at 00h. */
+    [BOARD_YMF724]  = { YMF724,  0x03, 0x1073, YMF724,  0 },
     [BOARD_YMF724F] = { YMF724F, 0x00, 0x1073, YMF724F, 0 },
     [BOARD_YMF740]  = { YMF740,  0x00, 0x1073, YMF740,  0 },
     [BOARD_YMF740C] = { YMF740C, 0x00, 0x1073, YMF740C, 0 },
     [BOARD_YMF744]  = { YMF744,  0x02, 0x1073, YMF744,  0 },
     [BOARD_YMF754]  = { YMF754,  0x00, 0x1073, YMF754,  0 },
-    /* Yamaha WaveForce 192 XG: YMF724E-V + Analog Devices AD1819.
+    /* Yamaha WaveForce 192 XG: YMF724E-V + Analog Devices AD1819. Revision 03h
+       as reported for YMF724E cards (PCI\VEN_1073&DEV_0004&REV_03).
        TODO: confirm revision and subsystem from a real card's PCI dump. */
-    [BOARD_WAVEFORCE_192XG] = { YMF724, 0x00, 0x1073, 0x0004, AC97_CODEC_AD1819 },
+    [BOARD_WAVEFORCE_192XG] = { YMF724, 0x03, 0x1073, 0x0004, AC97_CODEC_AD1819 },
     /* AOpen AW744L II: YMF744B + SigmaTel STAC9708T, no S/PDIF.
        Revision 02h as reported for YMF744B cards (PCI\VEN_1073&DEV_0010&SUBSYS_00101073&REV_02).
        TODO: confirm the subsystem from a real card's PCI dump. */
