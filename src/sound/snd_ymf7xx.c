@@ -1350,6 +1350,16 @@ ymf_ac97_command(ymf7xx_t *dev)
     const uint16_t adr = ymf_reg16(dev, YDSXGR_AC97CMDADR);
     const uint8_t  reg = adr & 0x7f;
 
+    /* Address bits 9:8 select the codec. Only a primary codec is fitted; the
+       Windows 2000 drivers for the YMF744 still program a secondary one for
+       the rear channels (e.g. muting its PCM out), which must not reach the
+       primary. Reads from it see a floating bus (SECSTATUSDATA). */
+    if (adr & 0x0300) {
+        ymf7xx_log("YMF7xx: AC97 %s %02X on codec %d ignored (not fitted)\n",
+                   (adr & AC97_CMD_READ) ? "read" : "write", reg, (adr >> 8) & 3);
+        return;
+    }
+
     if (!dev->codec) {
         ymf_set_reg16(dev, YDSXGR_PRISTATUSDATA, 0xffff);
         ymf_set_reg16(dev, YDSXGR_PRISTATUSADR, reg);
@@ -2000,5 +2010,5 @@ YMF7XX_DEVICE(ymf740_device, BOARD_YMF740, "Yamaha YMF740 (DS-XG)", "ymf740", ym
 YMF7XX_DEVICE(ymf740c_device, BOARD_YMF740C, "Yamaha YMF740C (DS-XG)", "ymf740c", ymf7xx_config);
 YMF7XX_DEVICE(ymf744_device, BOARD_YMF744, "Yamaha YMF744 (DS-XG)", "ymf744", ymf7xx_config);
 YMF7XX_DEVICE(ymf754_device, BOARD_YMF754, "Yamaha YMF754 (DS-XG)", "ymf754", ymf7xx_config);
-YMF7XX_DEVICE(ymf_waveforce192xg_device, BOARD_WAVEFORCE_192XG, "Yamaha WaveForce 192 XG", "waveforce192xg", ymf7xx_board_config);
-YMF7XX_DEVICE(ymf_aw744l2_device, BOARD_AOPEN_AW744L_II, "AOpen AW744L II", "aw744l2", ymf7xx_board_config);
+YMF7XX_DEVICE(ymf_waveforce192xg_device, BOARD_WAVEFORCE_192XG, "Yamaha WaveForce 192 XG (YMF724)", "waveforce192xg", ymf7xx_board_config);
+YMF7XX_DEVICE(ymf_aw744l2_device, BOARD_AOPEN_AW744L_II, "AOpen AW744L II (YMF744)", "aw744l2", ymf7xx_board_config);
