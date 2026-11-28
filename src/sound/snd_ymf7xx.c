@@ -280,6 +280,11 @@ typedef struct ymf_voice_t {
     uint32_t dbg_skipped;
     double   dbg_peak;
     double   dbg_eg_peak;
+    uint32_t dbg_fmt;
+    uint32_t dbg_delta;
+    uint32_t dbg_loop;
+    uint32_t dbg_base;
+    uint32_t dbg_changes;
 #endif
     uint64_t pos; /* 32.32 frames */
     double   gain_l;
@@ -328,6 +333,7 @@ typedef struct ymf7xx_t {
     double   dbg_peak;
     uint32_t dbg_starts;
     uint32_t dbg_stops;
+    uint32_t dbg_rd[5]; /* per-second reads of 0004/0100/0104/0108/010C */
 #endif
     uint32_t      pb_frame;
     uint32_t      play_ctrl; /* control table latched at the frame boundary */
@@ -339,6 +345,7 @@ typedef struct ymf7xx_t {
 
     int32_t  out_ring[OUT_RING * 2];
     uint32_t out_rd;
+    double   out_frac; /* resampler position between out_rd and out_rd + 1 */
     uint32_t out_wr;
 
     int16_t  in_ring[IN_RING * 2];
@@ -937,6 +944,26 @@ ymf_process_playback(ymf7xx_t *dev, double *mix, double *eff_bus)
 #endif
         }
 #ifdef ENABLE_YMF7XX_LOG
+        if (v->dbg_life == 0) {
+            const uint32_t o = bank_addr + ((dev->active_bank ^ 1) * bank_size);
+            const uint32_t b = bank[PB_BASE];
+
+            ymf7xx_log("YMF7xx: vdat %08X other fmt=%08X d=%08X loop=%X-%X | %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                       bank_addr, mem_rd32(o + (PB_FORMAT * 4)), mem_rd32(o + (PB_DELTA_END * 4)),
+                       mem_rd32(o + (PB_LOOP_START * 4)), mem_rd32(o + (PB_LOOP_END * 4)),
+                       mem_rd32(b), mem_rd32(b + 4), mem_rd32(b + 8), mem_rd32(b + 12),
+                       mem_rd32(b + 16), mem_rd32(b + 20), mem_rd32(b + 24), mem_rd32(b + 28));
+            v->dbg_changes = 0;
+        } else if (((bank[PB_FORMAT] != v->dbg_fmt) || (bank[PB_DELTA_END] != v->dbg_delta) ||
+                    (bank[PB_LOOP_END] != v->dbg_loop) || (bank[PB_BASE] != v->dbg_base)) &&
+                   (v->dbg_changes++ < 8))
+            ymf7xx_log("YMF7xx: vchg %08X/%d frame %u fmt=%08X d=%08X loop=%X base=%08X\n",
+                       bank_addr, dev->active_bank, v->dbg_life, bank[PB_FORMAT], bank[PB_DELTA_END],
+                       bank[PB_LOOP_END], bank[PB_BASE]);
+        v->dbg_fmt   = bank[PB_FORMAT];
+        v->dbg_delta = bank[PB_DELTA_END];
+        v->dbg_loop  = bank[PB_LOOP_END];
+        v->dbg_base  = bank[PB_BASE];
         v->dbg_life++;
 #endif
         v->seen = dev->pb_frame;
@@ -954,9 +981,9 @@ ymf_process_playback(ymf7xx_t *dev, double *mix, double *eff_bus)
             v->active = 0;
 #ifdef ENABLE_YMF7XX_LOG
             dev->dbg_stops++;
-            ymf7xx_log("YMF7xx: voff %08X frames=%u skipped=%u peak=%.0f egpeak=%.3f pos=%X lc=%u\n",
+            ymf7xx_log("YMF7xx: voff %08X frames=%u skipped=%u peak=%.0f egpeak=%.3f pos=%X lc=%u changes=%u\n",
                        v->bank_addr, v->dbg_life, v->dbg_skipped, v->dbg_peak, v->dbg_eg_peak,
-                       (uint32_t) (v->pos >> 32), v->loop_count);
+                       (uint32_t) (v->pos >> 32), v->loop_count, v->dbg_changes);
 #endif
         }
     }
@@ -1232,15 +1259,17 @@ ymf_frame(void *priv)
         int active = 0;
         for (int n = 0; n < PLAY_VOICES; n++)
             active += dev->voice[n].active;
-        ymf7xx_log("YMF7xx: engine config=%08X mode=%08X play=%08X voices=%d irqs=%u peak=%.0f dacvol=%08X codec_m=%d/%d codec_pcm=%d/%d starts=%u stops=%u\n",
+        ymf7xx_log("YMF7xx: engine config=%08X mode=%08X play=%08X voices=%d irqs=%u peak=%.0f dacvol=%08X codec_m=%d/%d codec_pcm=%d/%d starts=%u stops=%u rd=%u/%u/%u/%u/%u\n",
                    ymf_reg32(dev, YDSXGR_CONFIG), ymf_reg32(dev, YDSXGR_MODE), ymf_reg32(dev, YDSXGR_PLAYCTRLBASE),
                    active, dev->dbg_irqs, dev->dbg_peak, vol, ml, mr, pl, pr,
-                   dev->dbg_starts, dev->dbg_stops);
+                   dev->dbg_starts, dev->dbg_stops,
+                   dev->dbg_rd[0], dev->dbg_rd[1], dev->dbg_rd[2], dev->dbg_rd[3], dev->dbg_rd[4]);
         dev->dbg_frames = 0;
         dev->dbg_irqs   = 0;
         dev->dbg_peak   = 0.0;
         dev->dbg_starts = 0;
         dev->dbg_stops  = 0;
+        memset(dev->dbg_rd, 0, sizeof(dev->dbg_rd));
     }
 #endif
 
@@ -1252,16 +1281,27 @@ ymf_frame(void *priv)
 static void
 ymf_get_buffer(int32_t *buffer, uint16_t len, void *priv)
 {
-    ymf7xx_t *dev = (ymf7xx_t *) priv;
+    ymf7xx_t    *dev  = (ymf7xx_t *) priv;
+    /* The controller always runs at 48 kHz; the host output may not (the
+       per-machine sound_sample_rate can be 44.1 kHz), so resample. */
+    const double step = (double) DSXG_RATE / (double) sound_sample_rate;
 
     for (uint16_t c = 0; c < len; c++) {
-        if (dev->out_rd == dev->out_wr)
+        if ((dev->out_wr - dev->out_rd) < 2)
             break;
 
-        const uint32_t r = dev->out_rd % OUT_RING;
-        buffer[c * 2] += dev->out_ring[r * 2];
-        buffer[c * 2 + 1] += dev->out_ring[r * 2 + 1];
-        dev->out_rd++;
+        const uint32_t r0 = dev->out_rd % OUT_RING;
+        const uint32_t r1 = (dev->out_rd + 1) % OUT_RING;
+        const double   f  = dev->out_frac;
+
+        buffer[c * 2] += (int32_t) (dev->out_ring[r0 * 2] + (dev->out_ring[r1 * 2] - dev->out_ring[r0 * 2]) * f);
+        buffer[c * 2 + 1] += (int32_t) (dev->out_ring[r0 * 2 + 1] + (dev->out_ring[r1 * 2 + 1] - dev->out_ring[r0 * 2 + 1]) * f);
+
+        dev->out_frac += step;
+        while (dev->out_frac >= 1.0) {
+            dev->out_frac -= 1.0;
+            dev->out_rd++;
+        }
     }
 }
 
@@ -1414,6 +1454,27 @@ ymf_log_microcode(const ymf7xx_t *dev)
 static uint32_t
 ymf_read32(ymf7xx_t *dev, uint32_t off)
 {
+#ifdef ENABLE_YMF7XX_LOG
+    switch (off) {
+        case 0x0004:
+            dev->dbg_rd[0]++;
+            break;
+        case YDSXGR_STATUS:
+            dev->dbg_rd[1]++;
+            break;
+        case YDSXGR_CTRLSELECT:
+            dev->dbg_rd[2]++;
+            break;
+        case YDSXGR_MODE:
+            dev->dbg_rd[3]++;
+            break;
+        case YDSXGR_SAMPLECOUNT:
+            dev->dbg_rd[4]++;
+            break;
+        default:
+            break;
+    }
+#endif
     switch (off) {
         case 0x0004: /* IntFlag + Activity (Activity not emulated) */
             return dev->intflag | (ymf_reg32(dev, 0x0004) & 0xffff0000);
