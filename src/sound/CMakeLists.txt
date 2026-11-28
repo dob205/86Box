@@ -86,6 +86,7 @@ add_library(snd OBJECT
     snd_sensation.c
     snd_ymf701.c
     snd_ymf71x.c
+    snd_ymf7xx.c
     sound_util.c
 )
 
