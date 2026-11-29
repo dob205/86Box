@@ -265,6 +265,7 @@ static const SOUND_CARD sound_cards[] = {
     { &ess_soundpiper_16_mca_device },
     { &ess_soundpiper_32_mca_device },
     /* PCI */
+    { &ymf_aw744pro2_device         },
     { &ymf_aw744l2_device           },
     { &vortex2_device               },
     { &cmi8338_device               },

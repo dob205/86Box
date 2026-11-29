@@ -25,9 +25,12 @@
  *            MapOfRec are filled from the host audio input.
  *          - The 96 kHz timer raises IntFlag bit 0.
  *          - AC'97 codec access goes through AC97CmdData/AC97CmdAdr.
+ *          - The S/PDIF output (YMF724/724F/744/754) can be listened to
+ *            in place of the analog output; the S/PDIF input never sees
+ *            a signal.
  *
  *          Not emulated yet: the effect (reverb/chorus/AC-3) slots, the
- *          per-voice low-pass filter, S/PDIF, ZV port and GPIO.
+ *          per-voice low-pass filter, S/PDIF input, ZV port and GPIO.
  *
  * Authors: dob205
  *
@@ -73,6 +76,7 @@ typedef struct ymf_board_t {
     uint16_t subsys_vendor;
     uint16_t subsys_id;
     uint32_t codec; /* 0 = from config */
+    uint8_t  spdif; /* S/PDIF output present (chip has it and the board has the output) */
 } ymf_board_t;
 
 enum {
@@ -83,27 +87,38 @@ enum {
     BOARD_YMF744,
     BOARD_YMF754,
     BOARD_WAVEFORCE_192XG,
-    BOARD_AOPEN_AW744L_II
+    BOARD_AOPEN_AW744L_II,
+    BOARD_AOPEN_AW744_PRO_II
 };
 
 static const ymf_board_t ymf_boards[] = {
     /* The original Yamaha YDSXG.VXD (WaveForce CD, 1998) only accepts the
        YMF724 at revisions 01h-04h and fails the PCI Audio CODEC with Code 10
        otherwise; it also accepts the YMF740 at 00h/03h and the 740C at 00h. */
-    [BOARD_YMF724]  = { YMF724,  0x03, 0x1073, YMF724,  0 },
-    [BOARD_YMF724F] = { YMF724F, 0x00, 0x1073, YMF724F, 0 },
-    [BOARD_YMF740]  = { YMF740,  0x00, 0x1073, YMF740,  0 },
-    [BOARD_YMF740C] = { YMF740C, 0x00, 0x1073, YMF740C, 0 },
-    [BOARD_YMF744]  = { YMF744,  0x02, 0x1073, YMF744,  0 },
-    [BOARD_YMF754]  = { YMF754,  0x00, 0x1073, YMF754,  0 },
+    /* S/PDIF output: Yamaha's reference INFs enable LoadSpdif for the
+       YMF724/724F (ydsxg04D.inf) and the YMF744 (YDSXG10.INF), and disable
+       both S/PDIF out and in for the YMF740/740C (ydsxg0ac.inf). */
+    [BOARD_YMF724]  = { YMF724,  0x03, 0x1073, YMF724,  0, 1 },
+    [BOARD_YMF724F] = { YMF724F, 0x00, 0x1073, YMF724F, 0, 1 },
+    [BOARD_YMF740]  = { YMF740,  0x00, 0x1073, YMF740,  0, 0 },
+    [BOARD_YMF740C] = { YMF740C, 0x00, 0x1073, YMF740C, 0, 0 },
+    [BOARD_YMF744]  = { YMF744,  0x02, 0x1073, YMF744,  0, 1 },
+    [BOARD_YMF754]  = { YMF754,  0x00, 0x1073, YMF754,  0, 1 },
     /* Yamaha WaveForce 192 XG: YMF724E-V + Analog Devices AD1819. Revision 03h
        as reported for YMF724E cards (PCI\VEN_1073&DEV_0004&REV_03).
-       TODO: confirm revision and subsystem from a real card's PCI dump. */
-    [BOARD_WAVEFORCE_192XG] = { YMF724, 0x03, 0x1073, 0x0004, AC97_CODEC_AD1819 },
-    /* AOpen AW744L II: YMF744B + SigmaTel STAC9708T, no S/PDIF.
+       TODO: confirm revision and subsystem from a real card's PCI dump.
+       No S/PDIF output (the card's own driver CD sets LoadSpdif to 0). */
+    [BOARD_WAVEFORCE_192XG] = { YMF724, 0x03, 0x1073, 0x0004, AC97_CODEC_AD1819, 0 },
+    /* AOpen AW744L II: YMF744B + SigmaTel STAC9708T, no S/PDIF output.
        Revision 02h as reported for YMF744B cards (PCI\VEN_1073&DEV_0010&SUBSYS_00101073&REV_02).
        TODO: confirm the subsystem from a real card's PCI dump. */
-    [BOARD_AOPEN_AW744L_II] = { YMF744, 0x02, 0x1073, 0x0010, AC97_CODEC_STAC9708 }
+    [BOARD_AOPEN_AW744L_II] = { YMF744, 0x02, 0x1073, 0x0010, AC97_CODEC_STAC9708, 0 },
+    /* AOpen AW744 Pro II (also sold as Acer 90.18610.631/632 and Weitronic
+       AW744 Pro 2): YMF744B with a TOSLink S/PDIF output and an S/PDIF input
+       header, four-channel analog out.
+       TODO: confirm the codec (assumed STAC9708T like the AW744L II), the
+       revision and the subsystem from a real card. */
+    [BOARD_AOPEN_AW744_PRO_II] = { YMF744, 0x02, 0x1073, 0x0010, AC97_CODEC_STAC9708, 1 }
 };
 
 /* PCI configuration registers. */
@@ -206,6 +221,14 @@ static const ymf_board_t ymf_boards[] = {
 #define EFF_VOICES  5
 
 #define SECCONFIG_4CHEN 0x0010
+
+/* S/PDIF output control (18h), as Linux snd-ymfpci uses it: bit 0 sends the
+   digital output mix, bit 1 sends the effect-2/3 buses instead (the "PCM"
+   S/PDIF device, used for AC-3 passthrough). */
+#define SPDIFOUT_ENABLE 0x0001
+#define SPDIFOUT_PCM    0x0002
+/* IEC958 channel status byte 0, bit 1: non-audio (e.g. AC-3) data. */
+#define SPDIF_STATUS_NONAUDIO 0x0002
 
 /* Controller frame: 256 samples at 48 kHz (5.33 ms). */
 #define FRAME_SAMPLES 256
@@ -366,6 +389,7 @@ typedef struct ymf7xx_t {
     int      legacy_mpu_irq;
 
     int legacy_preset;
+    int spdif_listen; /* host hears the S/PDIF output instead of the analog one */
 } ymf7xx_t;
 
 static const uint16_t fm_ports[4]  = { 0x388, 0x398, 0x3a0, 0x3a8 };
@@ -1229,9 +1253,36 @@ ymf_frame(void *priv)
     const double nl = rear ? (1.0 / (1.0 + (rl > 0.0))) : 1.0;
     const double nr = rear ? (1.0 / (1.0 + (rr > 0.0))) : 1.0;
 
+    /* S/PDIF output. It is taken digitally, so the codec's analog volumes
+       and mutes do not apply. Bit 0 carries the native DAC output mix (front
+       pair only); bit 1 carries the effect-2/3 buses unscaled, with left on
+       eff3 and right on eff2 (Linux swaps them for that reason). A receiver
+       without a decoder plays nothing for non-audio (AC-3) streams. */
+    const uint16_t spdif_ctrl = ymf_reg16(dev, YDSXGR_SPDIFOUTCTRL);
+    const int      spdif_on   = dev->spdif_listen && ymf_dsp_running(dev) && (spdif_ctrl & (SPDIFOUT_ENABLE | SPDIFOUT_PCM)) &&
+                                !(ymf_reg16(dev, YDSXGR_SPDIFOUTSTATUS) & SPDIF_STATUS_NONAUDIO);
+    const int      spdif_pcm  = !!(spdif_ctrl & SPDIFOUT_PCM);
+    const double   dl         = (double) (vol & 0x3fff) / 16383.0;
+    const double   dr         = (double) ((vol >> 16) & 0x3fff) / 16383.0;
+
     for (int i = 0; i < FRAME_SAMPLES; i++) {
-        double l = ((mix[i * 2] * vl) + (eff_bus[FRAME_SAMPLES + i] * rl)) * nl;
-        double r = ((mix[i * 2 + 1] * vr) + (eff_bus[(2 * FRAME_SAMPLES) + i] * rr)) * nr;
+        double l;
+        double r;
+
+        if (dev->spdif_listen) {
+            if (!spdif_on)
+                l = r = 0.0;
+            else if (spdif_pcm) {
+                l = eff_bus[(2 * FRAME_SAMPLES) + i];
+                r = eff_bus[FRAME_SAMPLES + i];
+            } else {
+                l = mix[i * 2] * dl;
+                r = mix[i * 2 + 1] * dr;
+            }
+        } else {
+            l = ((mix[i * 2] * vl) + (eff_bus[FRAME_SAMPLES + i] * rl)) * nl;
+            r = ((mix[i * 2 + 1] * vr) + (eff_bus[(2 * FRAME_SAMPLES) + i] * rr)) * nr;
+        }
 
         if (l > 32767.0)
             l = 32767.0;
@@ -1490,6 +1541,10 @@ ymf_read32(ymf7xx_t *dev, uint32_t off)
             return dev->intflag | (ymf_reg32(dev, 0x0004) & 0xffff0000);
         case 0x0068: /* no secondary codec */
             return 0x0000ffff;
+        case YDSXGR_SPDIFINSTATUS:
+            /* Nothing is ever connected to the S/PDIF input: no lock, no
+               channel status. */
+            return 0x00000000;
         case YDSXGR_STATUS:
             return dev->status | (ymf_dsp_running(dev) ? STATUS_ACTIVE : 0);
         case YDSXGR_CTRLSELECT:
@@ -1534,6 +1589,7 @@ ymf_write32(ymf7xx_t *dev, uint32_t off, uint32_t val, uint32_t mask)
 
         case 0x0064: /* primary codec status, read-only */
         case 0x0068: /* secondary codec status, read-only */
+        case YDSXGR_SPDIFINSTATUS:
             return;
 
         default:
@@ -1886,6 +1942,7 @@ ymf7xx_init(const device_t *info)
     dev->board         = &ymf_boards[info->local];
     dev->type          = dev->board->device_id;
     dev->legacy_preset = device_get_config_int("legacy_preset");
+    dev->spdif_listen  = dev->board->spdif && device_get_config_int("spdif_listen");
 
     /* Legacy SB Pro + OPL3 + MPU-401 core. The compat device registers the
        wave output handler but not the FM one, so add that here. */
@@ -1971,12 +2028,89 @@ static const device_config_t ymf7xx_config[] = {
   // clang-format on
 };
 
+/* Chips with an S/PDIF output. */
+static const device_config_t ymf7xx_spdif_config[] = {
+  // clang-format off
+    {
+        .name           = "codec",
+        .description    = "Codec",
+        .type           = CONFIG_SELECTION,
+        .default_string = NULL,
+        .default_int    = AC97_CODEC_AD1881,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "Analog Devices AD1819",             .value = AC97_CODEC_AD1819   },
+            { .description = "Analog Devices AD1881",             .value = AC97_CODEC_AD1881   },
+            { .description = "Crystal CS4297A",                   .value = AC97_CODEC_CS4297A  },
+            { .description = "SigmaTel STAC9708T",                .value = AC97_CODEC_STAC9708 },
+            { .description = "SigmaTel STAC9721T",                .value = AC97_CODEC_STAC9721 },
+            { .description = "TriTech TR28023 / Creative CT1297", .value = AC97_CODEC_TR28023  },
+            { .description = ""                                                                }
+        },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "legacy_preset",
+        .description    = "Enable legacy audio at power-on (no DOS driver needed)",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "spdif_listen",
+        .description    = "Listen to the S/PDIF output instead of the analog output",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+  // clang-format on
+};
+
 /* Specific boards have a fixed codec. */
 static const device_config_t ymf7xx_board_config[] = {
   // clang-format off
     {
         .name           = "legacy_preset",
         .description    = "Enable legacy audio at power-on (no DOS driver needed)",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+  // clang-format on
+};
+
+/* Specific boards with an S/PDIF output. */
+static const device_config_t ymf7xx_board_spdif_config[] = {
+  // clang-format off
+    {
+        .name           = "legacy_preset",
+        .description    = "Enable legacy audio at power-on (no DOS driver needed)",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "spdif_listen",
+        .description    = "Listen to the S/PDIF output instead of the analog output",
         .type           = CONFIG_BINARY,
         .default_string = NULL,
         .default_int    = 0,
@@ -2004,11 +2138,12 @@ static const device_config_t ymf7xx_board_config[] = {
         .config        = cfg                              \
     }
 
-YMF7XX_DEVICE(ymf724_device, BOARD_YMF724, "Yamaha YMF724 (DS-XG)", "ymf724", ymf7xx_config);
-YMF7XX_DEVICE(ymf724f_device, BOARD_YMF724F, "Yamaha YMF724F (DS-XG)", "ymf724f", ymf7xx_config);
+YMF7XX_DEVICE(ymf724_device, BOARD_YMF724, "Yamaha YMF724 (DS-XG)", "ymf724", ymf7xx_spdif_config);
+YMF7XX_DEVICE(ymf724f_device, BOARD_YMF724F, "Yamaha YMF724F (DS-XG)", "ymf724f", ymf7xx_spdif_config);
 YMF7XX_DEVICE(ymf740_device, BOARD_YMF740, "Yamaha YMF740 (DS-XG)", "ymf740", ymf7xx_config);
 YMF7XX_DEVICE(ymf740c_device, BOARD_YMF740C, "Yamaha YMF740C (DS-XG)", "ymf740c", ymf7xx_config);
-YMF7XX_DEVICE(ymf744_device, BOARD_YMF744, "Yamaha YMF744 (DS-XG)", "ymf744", ymf7xx_config);
-YMF7XX_DEVICE(ymf754_device, BOARD_YMF754, "Yamaha YMF754 (DS-XG)", "ymf754", ymf7xx_config);
+YMF7XX_DEVICE(ymf744_device, BOARD_YMF744, "Yamaha YMF744 (DS-XG)", "ymf744", ymf7xx_spdif_config);
+YMF7XX_DEVICE(ymf754_device, BOARD_YMF754, "Yamaha YMF754 (DS-XG)", "ymf754", ymf7xx_spdif_config);
 YMF7XX_DEVICE(ymf_waveforce192xg_device, BOARD_WAVEFORCE_192XG, "Yamaha WaveForce 192 XG (YMF724)", "waveforce192xg", ymf7xx_board_config);
 YMF7XX_DEVICE(ymf_aw744l2_device, BOARD_AOPEN_AW744L_II, "AOpen AW744L II (YMF744)", "aw744l2", ymf7xx_board_config);
+YMF7XX_DEVICE(ymf_aw744pro2_device, BOARD_AOPEN_AW744_PRO_II, "AOpen AW744 Pro II (YMF744)", "aw744pro2", ymf7xx_board_spdif_config);
